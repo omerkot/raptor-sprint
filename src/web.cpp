@@ -48,7 +48,7 @@ enum class Role { None, Stick, Hold, Tap };
 struct Finger {
     int id = -1;
     Role role = Role::None;
-    int button = -1;
+    int button = -1, over = -1;  // (over: the button under it now, which may be Jump while it holds Duck)
     Vector2 from = {0, 0}, at = {0, 0};
 };
 struct TouchEvent {
@@ -75,7 +75,7 @@ float stick_reach = 50, steer_span = 60;  // the ring as drawn, and the drag fro
 float steer_gain = 1, steer_travel = 60, steer_power = 1, steer_dead = 0, steer_rate = 0;  // (touch_steering)
 bool stick_on = false;
 float steer = 0, steer_aim = 0, stick_x = 0;  // what the raptor gets, what the thumb asks for, and the thumb (-1..1)
-bool brake = false, pressed[kButtons], held[kButtons];
+bool brake = false, pressed[kButtons], held[kButtons], lit[kButtons];
 
 std::vector<Row> rows;
 int row_now = -1;
@@ -140,8 +140,11 @@ void finger_down(Finger& f, Rectangle area) {
         }
         int b = button_at(p);
         if (b >= 0) {
-            f.role = Role::Hold, f.button = b, pressed[b] = true;
-        } else if (p.x < area.x + area.width * 0.5f && !stick_on) {
+            f.role = Role::Hold, f.button = f.over = b, pressed[b] = true;
+        } else if (p.x < area.x + area.width * 0.5f) {
+            // The newest thumb on the left steers, even if an older one never said it had gone.
+            for (Finger& g : fingers)
+                if (g.role == Role::Stick) g.role = Role::None;
             stick_off(), f.role = Role::Stick, stick_on = true, stick_from = p;
         }
     } else {
@@ -151,9 +154,15 @@ void finger_down(Finger& f, Rectangle area) {
 
 void finger_moved(Finger& f) {
     if (f.role == Role::Stick) stick_move(f.at);
-    if (f.role == Role::Hold) {  // (a thumb can roll from one button to the next)
+    if (f.role == Role::Hold) {
+        // A thumb can roll from one button to the next. Rolling onto Jump jumps and keeps holding
+        // Duck or Sprint (a root gate: duck, then roll up to jump), so only Duck and Sprint take over.
         int b = button_at(f.at);
-        if (b >= 0 && b != f.button) f.button = b, pressed[b] = true;
+        if (b >= 0 && b != f.over) {
+            pressed[b] = true;
+            if (b != Jump) f.button = b;
+        }
+        f.over = b;
     }
 }
 
@@ -183,7 +192,7 @@ void word(const char* s, Vector2 c, float size, Color col) {
 }
 
 void disc(int b, const char* s) {
-    bool on = held[b];
+    bool on = lit[b];
     float r = radius[b];
     DrawCircleV(centre[b], r, on ? Color{kAmber.r, kAmber.g, kAmber.b, 170} : Color{kDark.r, kDark.g, kDark.b, 95});
     DrawRing(centre[b], r - 2 * css, r, 0, 360, 48, Color{kValue.r, kValue.g, kValue.b, (unsigned char)(on ? 235 : 150)});
@@ -235,9 +244,12 @@ void touch_update(TouchMode mode, Rectangle area) {
     }
     queued = 0;
     steer = steer_rate > 0 ? steer + (steer_aim - steer) * std::min(1.0f, GetFrameTime() * steer_rate) : steer_aim;
-    for (bool& h : held) h = false;
+    for (int b = 0; b < kButtons; b++) held[b] = lit[b] = false;
     for (const Finger& f : fingers)
-        if (f.role == Role::Hold) held[f.button] = true;
+        if (f.role == Role::Hold) {
+            held[f.button] = lit[f.button] = true;
+            if (f.over >= 0) lit[f.over] = true;
+        }
 }
 
 int touch_row() { return row_now; }
@@ -304,11 +316,24 @@ void touch_draw(TouchMode mode, const std::string& hint, float alpha) {
 extern "C" {
 EMSCRIPTEN_KEEPALIVE void touch_event(int id, int phase, float x, float y) {
     using namespace rr;
-    if (phase == 1 && queued > 0 && events[queued - 1].id == id && events[queued - 1].phase == 1) {
-        events[queued - 1].x = x, events[queued - 1].y = y;  // (only the latest of a run of moves matters)
-        return;
+    // Only a finger's latest move matters, so a move replaces the one before it since that finger's
+    // last down. The queue then holds little more than downs and ups however long a frame takes (a
+    // trail being made), and no lift is lost to a full queue: a lost lift left a button held, or
+    // the steering stuck.
+    if (phase == 1)
+        for (int i = queued - 1; i >= 0 && !(events[i].id == id && events[i].phase != 1); i--)
+            if (events[i].id == id) {
+                events[i].x = x, events[i].y = y;
+                return;
+            }
+    if (queued == 128) {  // (still full: let go of the oldest move to keep this)
+        int i = 0;
+        while (i < queued && events[i].phase != 1) i++;
+        if (i == queued) return;
+        for (; i < queued - 1; i++) events[i] = events[i + 1];
+        queued--;
     }
-    if (queued < 128) events[queued++] = {id, phase, x, y};
+    events[queued++] = {id, phase, x, y};
 }
 // The page was left, or the phone turned: fingers are gone, and a race pauses.
 EMSCRIPTEN_KEEPALIVE void web_interrupted() { rr::interrupted = true; }

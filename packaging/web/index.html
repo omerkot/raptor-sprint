@@ -99,20 +99,49 @@ addEventListener('resize', measure);
 addEventListener('orientationchange', measure);
 if (window.visualViewport) visualViewport.addEventListener('resize', measure);
 
-// Every finger, whichever part of the screen it's on: the game decides what it means.
-function send(e, phase) {
-  if (!ready) return;
+// Every finger, whichever part of the screen it's on: the game decides what it means. Fingers come as
+// touch events, which list every finger still down each time: a finger the game holds that isn't in
+// the list lost its lift (a swipe from the edge, two thumbs leaving at once) and is let go, or a
+// button would stay held. The mouse comes as pointer events.
+function send(id, phase, x, y) {
   var r = canvas.getBoundingClientRect();
-  Module._touch_event(e.pointerId, phase, (e.clientX - r.left) * canvas.width / r.width, (e.clientY - r.top) * canvas.height / r.height);
+  Module._touch_event(id, phase, (x - r.left) * canvas.width / r.width, (y - r.top) * canvas.height / r.height);
+}
+var held = {}, nextId = 100;  // touch identifier -> the game's id for it
+function touches(e, phase) {
+  e.preventDefault();
+  if (!ready) return;
+  for (var i = 0; i < e.changedTouches.length; i++) {
+    var t = e.changedTouches[i], id = held[t.identifier];
+    if (phase === 0) {
+      if (id !== undefined) send(id, 3, t.clientX, t.clientY);
+      id = held[t.identifier] = nextId++;
+      if (nextId > 1e9) nextId = 100;
+    } else if (id === undefined) continue;
+    send(id, phase, t.clientX, t.clientY);
+    if (phase >= 2) delete held[t.identifier];
+  }
+  var down = {};
+  for (var j = 0; j < e.touches.length; j++) down[e.touches[j].identifier] = true;
+  for (var k in held) if (!down[k]) { Module._touch_event(held[k], 3, 0, 0); delete held[k]; }
+}
+canvas.addEventListener('touchstart', function (e) { touches(e, 0); }, { passive: false });
+canvas.addEventListener('touchmove', function (e) { touches(e, 1); }, { passive: false });
+canvas.addEventListener('touchend', function (e) { touches(e, 2); wake(); }, { passive: false });
+canvas.addEventListener('touchcancel', function (e) { touches(e, 3); }, { passive: false });
+function mouse(e, phase) {
+  if (!ready || e.pointerType === 'touch') return;
+  send(e.pointerId, phase, e.clientX, e.clientY);
 }
 canvas.addEventListener('pointerdown', function (e) {
+  if (e.pointerType === 'touch') return;
   e.preventDefault();
   if (canvas.setPointerCapture) try { canvas.setPointerCapture(e.pointerId); } catch (x) {}
-  send(e, 0);
+  mouse(e, 0);
 });
-canvas.addEventListener('pointermove', function (e) { if (e.pointerType !== 'mouse' || e.buttons) send(e, 1); });
-canvas.addEventListener('pointerup', function (e) { send(e, 2); wake(); });
-canvas.addEventListener('pointercancel', function (e) { send(e, 3); });
+canvas.addEventListener('pointermove', function (e) { if (e.pointerType !== 'mouse' || e.buttons) mouse(e, 1); });
+canvas.addEventListener('pointerup', function (e) { mouse(e, 2); wake(); });
+canvas.addEventListener('pointercancel', function (e) { mouse(e, 3); });
 ['touchstart', 'touchmove', 'gesturestart', 'dblclick', 'contextmenu'].forEach(function (n) {
   document.addEventListener(n, function (e) { e.preventDefault(); }, { passive: false });
 });
