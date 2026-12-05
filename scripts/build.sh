@@ -5,7 +5,7 @@
 # handheld build needs an aarch64 Linux cross compiler: $CROSS is its prefix, by default
 # aarch64-unknown-linux-gnu- found on the PATH.
 # The Windows build needs MinGW-w64: scripts/package-windows.sh runs this in a container that has it.
-# The web build needs Emscripten ($EMSDK, default ~/Library/emsdk, with a Python 3.10 or later in
+# The web build needs Emscripten ($EMSDK, default ~/Library/emsdk on the Mac or ~/.local/opt/emsdk on Linux, with a Python 3.10 or later in
 # $EMSDK_PYTHON if the system's is older).
 # Usage: scripts/build.sh mac|windows|device|web
 set -e
@@ -28,7 +28,10 @@ elif [ "$TARGET" = windows ]; then
 		-o "$OUT/raptorsprint.exe"
 	"${X}strip" "$OUT/raptorsprint.exe"
 elif [ "$TARGET" = web ]; then
-	EMSDK="${EMSDK:-$HOME/Library/emsdk}"
+	if [ -z "${EMSDK:-}" ]; then
+		EMSDK="$HOME/Library/emsdk"
+		[ -d "$EMSDK" ] || EMSDK="$HOME/.local/opt/emsdk"
+	fi
 	if [ -z "${EMSDK_PYTHON:-}" ] && [ -x "$HOME/Library/python312/bin/python3" ]; then export EMSDK_PYTHON="$HOME/Library/python312/bin/python3"; fi
 	source "$EMSDK/emsdk_env.sh" >/dev/null 2>&1
 	# (Asyncify lets the game's own loop hand each frame back to the browser.)
